@@ -353,28 +353,52 @@ async def calc_number_theory(payload: NumberTheoryIn):
 # --------- Currency (live rates via Frankfurter — ECB, no API key) ---------
 _RATES_CACHE = {"ts": 0, "base": "USD", "rates": {}}
 
+# Static USD-base fallback (approximate, used only if provider unreachable)
+_FALLBACK_USD = {
+    "USD": 1.0, "EUR": 0.92, "GBP": 0.78, "INR": 83.2, "JPY": 149.0,
+    "AUD": 1.51, "CAD": 1.36, "CHF": 0.88, "CNY": 7.24, "SGD": 1.34,
+    "HKD": 7.82, "NZD": 1.63, "SEK": 10.4, "NOK": 10.6, "DKK": 6.85,
+    "KRW": 1340.0, "BRL": 4.95, "MXN": 17.1, "ZAR": 18.4, "TRY": 32.1,
+    "PLN": 3.95, "CZK": 22.9, "HUF": 355.0, "IDR": 15700.0, "THB": 35.5,
+    "MYR": 4.68, "PHP": 55.9, "ILS": 3.72, "AED": 3.67, "SAR": 3.75,
+    "RUB": 92.0, "RON": 4.57,
+}
+
+
+def _rebased(rates_usd, base):
+    """Return rates_usd rebased to `base` currency."""
+    if base == "USD":
+        return dict(rates_usd)
+    if base not in rates_usd:
+        return {}
+    b = rates_usd[base]
+    return {k: v / b for k, v in rates_usd.items()}
+
 
 @api_router.get("/currency/rates")
 async def currency_rates(base: str = "USD"):
-    """Return latest FX rates. Cached for 6 hours."""
+    """Return latest FX rates. Cached 6h. Falls back to static rates if provider unreachable."""
     import time
+    base = base.upper()
     now = time.time()
     if _RATES_CACHE["base"] == base and now - _RATES_CACHE["ts"] < 21600 and _RATES_CACHE["rates"]:
-        return {"base": base, "rates": _RATES_CACHE["rates"], "cached": True}
+        return {"base": base, "rates": _RATES_CACHE["rates"], "cached": True, "source": "live"}
     try:
         async with httpx.AsyncClient(timeout=8, follow_redirects=True) as c:
             r = await c.get(f"https://api.frankfurter.dev/v1/latest?base={base}")
             if r.status_code != 200:
-                raise HTTPException(status_code=502, detail="Rate provider unreachable")
+                raise RuntimeError(f"provider status {r.status_code}")
             data = r.json()
         rates = data.get("rates", {})
         rates[base] = 1.0
         _RATES_CACHE.update({"ts": now, "base": base, "rates": rates})
-        return {"base": base, "rates": rates, "date": data.get("date"), "cached": False}
-    except HTTPException:
-        raise
+        return {"base": base, "rates": rates, "date": data.get("date"), "cached": False, "source": "live"}
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"Rate fetch failed: {e}")
+        logger.warning("Live FX unreachable (%s) — using fallback", e)
+        rates = _rebased(_FALLBACK_USD, base)
+        if not rates:
+            raise HTTPException(status_code=400, detail=f"Unsupported base '{base}' in fallback")
+        return {"base": base, "rates": rates, "cached": False, "source": "fallback"}
 
 
 # --------- History ---------

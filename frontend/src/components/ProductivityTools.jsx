@@ -445,7 +445,9 @@ function CurrencyTool() {
     fetchRates(from)
       .then((data) => {
         setRates(data.rates);
-        setStatus(data.cached ? "Cached rates" : `Live · ${data.date || "today"}`);
+        if (data.source === "fallback") setStatus("Offline fallback rates");
+        else if (data.cached) setStatus("Cached rates");
+        else setStatus(`Live · ${data.date || "today"}`);
       })
       .catch(() => setStatus("Offline fallback"));
   }, [from]);
