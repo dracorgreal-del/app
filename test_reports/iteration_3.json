@@ -1,0 +1,30 @@
+{
+  "summary": "Backend regression + security testing after AST-sandboxed simpleeval refactor. All security injection payloads blocked. All calc endpoints (evaluate, base, number-theory, algebra, graph, history, currency) working. One minor deviation on graph 'x!!' expression which SymPy interprets as double factorial (returns 200 with 2 finite points instead of expected 400) - not a security issue.",
+  "tested_scope": ["backend"],
+  "passed": [
+    "SECURITY: __import__('os').system('ls') blocked with HTTP 400 'Illegal token in expression'",
+    "SECURITY: open('/etc/passwd').read() blocked with HTTP 400",
+    "SECURITY: ().__class__.__mro__[1].__subclasses__() blocked with HTTP 400",
+    "SAFE eval: sin(pi/2)+sqrt(16)+factorial(5)=125, 2**10=1024, 50%=0.5, (3+4)*5=35, log10(1000)=3",
+    "calc_base: 255 -> FF (base16), 11111111 (base2), 377 (base8), 255 (base10); base=7 -> 400 Unsupported base",
+    "calc_number_theory: is_prime(29)=true, is_prime(30)=false, primes_up_to(20)=[2,3,5,7,11,13,17,19], primes_up_to(20000)=400, gcd(12,18)=6, lcm(4,6)=12, fibonacci(10)=55, fibonacci(600)=400, is_perfect(6)=true, is_perfect(8)=false, unknown-op=400",
+    "calc_algebra: factor(x**2-4)=(x-2)*(x+2), solve(2x+3=7)=['2'], diff(x**3)=3*x**2, integrate(x**2)=x**3/3, simplify(sin^2+cos^2)=1, expand((x+1)**2) correct, limit(sin(x)/x,0)=1, unknown-op=400",
+    "calc_graph: x**2 with samples=20 returned 20 points; 1/x samples=100 handled non-finite skipping without error; samples=5 rejected with HTTP 400 'samples must be 10..2000'",
+    "POST /api/history with valid payload returns 200 with uuid id",
+    "GET /api/currency/rates?base=USD returns 200 with source='live'"
+  ],
+  "failed": [
+    {
+      "area": "calc_graph",
+      "issue": "Bad expression 'x!!' returned HTTP 200 instead of expected HTTP 400. SymPy's transformations parse '!!' as double-factorial, producing 2 finite points. Not a security issue but deviates from spec expectation.",
+      "evidence": "POST /api/calc/graph {functions:[{expression:'x!!'}], x_min:-3,x_max:3,samples:20} -> HTTP 200 with series[0].points=[{x:-3,y:-1.0},{x:3,y:3.0}]",
+      "priority": "LOW"
+    }
+  ],
+  "action_items": [
+    "OPTIONAL: If strict rejection of '!!' is required, validate expression with a stricter allow-list before passing to SymPy, or reject when parsed expression contains factorial2. Otherwise document this as acceptable behavior (SymPy interprets !! as double factorial)."
+  ],
+  "success_rate": {"backend": "97%", "frontend": "not tested"},
+  "retest_needed": false,
+  "full_testing_deferred": true
+}

@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 
 import sympy as sp
 import httpx
+from simpleeval import SimpleEval, InvalidExpression, NameNotDefined, FunctionNotDefined
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -65,11 +66,30 @@ SAFE_NAMES: Dict[str, Any] = {
 _UNSAFE_TOKENS = re.compile(r"(__|import|open|eval|exec|compile|globals|locals|getattr|setattr|lambda|:=)")
 
 
-def safe_eval(expression: str, angle_mode: str = "rad") -> float:
-    """Evaluate an arithmetic expression using a whitelist environment.
+def _build_evaluator(angle_mode: str) -> SimpleEval:
+    """Return a sandboxed SimpleEval configured with math functions."""
+    fns = dict(SAFE_NAMES)
+    if angle_mode == "deg":
+        fns.update({
+            "sin": lambda x: math.sin(math.radians(x)),
+            "cos": lambda x: math.cos(math.radians(x)),
+            "tan": lambda x: math.tan(math.radians(x)),
+            "asin": lambda x: math.degrees(math.asin(x)),
+            "acos": lambda x: math.degrees(math.acos(x)),
+            "atan": lambda x: math.degrees(math.atan(x)),
+        })
+    consts = {k: v for k, v in fns.items() if not callable(v)}
+    funcs = {k: v for k, v in fns.items() if callable(v)}
+    se = SimpleEval(functions=funcs, names=consts)
+    return se
 
-    * expression: user-provided math text.
-    * angle_mode: "rad" or "deg". In deg mode trig inputs are converted.
+
+def safe_eval(expression: str, angle_mode: str = "rad") -> float:
+    """Evaluate an arithmetic expression using an AST-sandboxed evaluator.
+
+    Uses `simpleeval` (AST-based, no `eval()`) with a whitelist of math
+    functions/constants. Injection is not possible because names/functions
+    outside the allowlist raise before any code runs.
     """
     if not expression or not expression.strip():
         raise ValueError("Empty expression")
@@ -78,28 +98,21 @@ def safe_eval(expression: str, angle_mode: str = "rad") -> float:
     if _UNSAFE_TOKENS.search(expression):
         raise ValueError("Illegal token in expression")
 
-    # Rewrite ^ (calculator power) to Python **
     expr = expression.replace("^", "**")
-    # Percentage as suffix e.g. 50% -> (50/100)
     expr = re.sub(r"(\d+(?:\.\d+)?)%", r"(\1/100)", expr)
 
-    env = dict(SAFE_NAMES)
-    if angle_mode == "deg":
-        env.update({
-            "sin": lambda x: math.sin(math.radians(x)),
-            "cos": lambda x: math.cos(math.radians(x)),
-            "tan": lambda x: math.tan(math.radians(x)),
-            "asin": lambda x: math.degrees(math.asin(x)),
-            "acos": lambda x: math.degrees(math.acos(x)),
-            "atan": lambda x: math.degrees(math.atan(x)),
-        })
+    evaluator = _build_evaluator(angle_mode)
     try:
-        result = eval(expr, {"__builtins__": {}}, env)  # noqa: S307 (whitelisted)
+        result = evaluator.eval(expr)
     except ZeroDivisionError:
         raise ValueError("Division by zero")
-    except Exception as exc:  # noqa: BLE001
+    except (NameNotDefined, FunctionNotDefined) as exc:
+        raise ValueError(f"Unknown symbol: {exc}") from exc
+    except (InvalidExpression, SyntaxError, TypeError, ValueError) as exc:
         raise ValueError(f"Invalid expression: {exc}") from exc
 
+    if isinstance(result, bool):
+        raise ValueError("Boolean result not supported")
     if isinstance(result, (int, float)):
         if math.isnan(result) or math.isinf(result):
             raise ValueError("Result is not a finite number")
@@ -200,45 +213,74 @@ async def calc_evaluate(payload: EvalIn):
     return {"expression": payload.expression, "result": value_out}
 
 
+def _algebra_solve(expression: str, var) -> dict:
+    if "=" in expression:
+        lhs, rhs = expression.split("=", 1)
+        expr = sp.sympify(lhs) - sp.sympify(rhs)
+    else:
+        expr = sp.sympify(expression)
+    solutions = sp.solve(expr, var, dict=False)
+    result = [str(s) for s in solutions] if solutions else []
+    return {"operation": "solve", "result": result, "latex": sp.latex(expr) + " = 0"}
+
+
+_ALG_OPS = {
+    "simplify": lambda expr, var, pt: sp.simplify(expr),
+    "expand": lambda expr, var, pt: sp.expand(expr),
+    "factor": lambda expr, var, pt: sp.factor(expr),
+    "differentiate": lambda expr, var, pt: sp.diff(expr, var),
+    "integrate": lambda expr, var, pt: sp.integrate(expr, var),
+    "limit": lambda expr, var, pt: sp.limit(expr, var, pt if pt is not None else 0),
+}
+
+
 @api_router.post("/calc/algebra")
 async def calc_algebra(payload: AlgebraIn):
     try:
         var = sp.symbols(payload.variable)
-        # Support "lhs = rhs" for solve
         if payload.operation == "solve":
-            if "=" in payload.expression:
-                lhs, rhs = payload.expression.split("=", 1)
-                expr = sp.sympify(lhs) - sp.sympify(rhs)
-            else:
-                expr = sp.sympify(payload.expression)
-            solutions = sp.solve(expr, var, dict=False)
-            result = [str(s) for s in solutions] if solutions else []
-            return {"operation": "solve", "result": result, "latex": sp.latex(expr) + " = 0"}
-
-        expr = sp.sympify(payload.expression)
-        if payload.operation == "simplify":
-            out = sp.simplify(expr)
-        elif payload.operation == "expand":
-            out = sp.expand(expr)
-        elif payload.operation == "factor":
-            out = sp.factor(expr)
-        elif payload.operation == "differentiate":
-            out = sp.diff(expr, var)
-        elif payload.operation == "integrate":
-            out = sp.integrate(expr, var)
-        elif payload.operation == "limit":
-            point = payload.point if payload.point is not None else 0
-            out = sp.limit(expr, var, point)
-        else:
+            return _algebra_solve(payload.expression, var)
+        op = _ALG_OPS.get(payload.operation)
+        if op is None:
             raise ValueError(f"Unknown operation: {payload.operation}")
+        expr = sp.sympify(payload.expression)
+        out = op(expr, var, payload.point)
         return {
             "operation": payload.operation,
             "result": str(out),
             "latex": sp.latex(out),
             "pretty": sp.pretty(out, use_unicode=True),
         }
+    except HTTPException:
+        raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"Algebra error: {e}")
+
+
+def _eval_series(fn: GraphFn, xs, x) -> dict:
+    """Evaluate one function over the sample grid; skip non-finite points."""
+    try:
+        expr = sp.sympify(fn.expression.replace("^", "**"))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"Bad function '{fn.expression}': {e}")
+    f = sp.lambdify(x, expr, "math")
+    points = []
+    for xv in xs:
+        try:
+            yv = f(xv)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(yv, complex):
+            continue
+        if not isinstance(yv, (int, float)) or math.isnan(yv) or math.isinf(yv):
+            continue
+        points.append({"x": xv, "y": float(yv)})
+    return {
+        "expression": fn.expression,
+        "label": fn.label or fn.expression,
+        "color": fn.color,
+        "points": points,
+    }
 
 
 @api_router.post("/calc/graph")
@@ -248,30 +290,7 @@ async def calc_graph(payload: GraphIn):
     x = sp.symbols("x")
     step = (payload.x_max - payload.x_min) / (payload.samples - 1)
     xs = [payload.x_min + i * step for i in range(payload.samples)]
-    series = []
-    for fn in payload.functions:
-        try:
-            expr = sp.sympify(fn.expression.replace("^", "**"))
-            f = sp.lambdify(x, expr, "math")
-            points = []
-            for xv in xs:
-                try:
-                    yv = f(xv)
-                    if isinstance(yv, complex):
-                        continue
-                    if math.isnan(yv) or math.isinf(yv):
-                        continue
-                    points.append({"x": xv, "y": float(yv)})
-                except Exception:  # noqa: BLE001
-                    continue
-            series.append({
-                "expression": fn.expression,
-                "label": fn.label or fn.expression,
-                "color": fn.color,
-                "points": points,
-            })
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=400, detail=f"Bad function '{fn.expression}': {e}")
+    series = [_eval_series(fn, xs, x) for fn in payload.functions]
     return {"x_min": payload.x_min, "x_max": payload.x_max, "series": series}
 
 
@@ -303,9 +322,10 @@ async def calc_stats(payload: StatsIn):
 @api_router.post("/calc/base")
 async def calc_base(payload: BaseConvIn):
     try:
-        n = int(payload.value.strip(), payload.from_base)
+        n: int = int(payload.value.strip(), payload.from_base)
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="Invalid input for source base")
+    out: str = ""
     if payload.to_base == 2:
         out = bin(n)[2:]
     elif payload.to_base == 8:
@@ -319,35 +339,58 @@ async def calc_base(payload: BaseConvIn):
     return {"value": out, "decimal": n}
 
 
+# --- Number-theory sub-operations (kept small & individually testable) --- #
+def _nt_is_prime(n: int) -> dict:
+    return {"n": n, "is_prime": bool(sp.isprime(n))}
+
+
+def _nt_primes_up_to(n: int) -> dict:
+    if n > 10000:
+        raise HTTPException(status_code=400, detail="Limit too high (max 10000)")
+    return {"primes": list(sp.primerange(2, n + 1))}
+
+
+def _nt_gcd(a: int, b: int) -> dict:
+    return {"gcd": math.gcd(a, b)}
+
+
+def _nt_lcm(a: int, b: int) -> dict:
+    val = abs(a * b) // math.gcd(a, b) if a and b else 0
+    return {"lcm": val}
+
+
+def _nt_fibonacci(n: int) -> dict:
+    if n < 0 or n > 500:
+        raise HTTPException(status_code=400, detail="n must be 0..500")
+    return {"fibonacci": int(sp.fibonacci(n))}
+
+
+def _nt_is_perfect(n: int) -> dict:
+    if n < 1:
+        return {"n": n, "is_perfect": False}
+    total = sum(i for i in range(1, n) if n % i == 0)
+    return {"n": n, "is_perfect": total == n}
+
+
+_NT_HANDLERS = {
+    "is_prime": ("n", _nt_is_prime),
+    "primes_up_to": ("n", _nt_primes_up_to),
+    "gcd": ("ab", _nt_gcd),
+    "lcm": ("ab", _nt_lcm),
+    "fibonacci": ("n", _nt_fibonacci),
+    "is_perfect": ("n", _nt_is_perfect),
+}
+
+
 @api_router.post("/calc/number-theory")
 async def calc_number_theory(payload: NumberTheoryIn):
-    op = payload.operation
-    if op == "is_prime":
-        n = payload.n or 0
-        return {"n": n, "is_prime": sp.isprime(n)}
-    if op == "primes_up_to":
-        n = payload.n or 0
-        if n > 10000:
-            raise HTTPException(status_code=400, detail="Limit too high (max 10000)")
-        return {"primes": list(sp.primerange(2, n + 1))}
-    if op == "gcd":
-        return {"gcd": math.gcd(int(payload.a or 0), int(payload.b or 0))}
-    if op == "lcm":
-        a, b = int(payload.a or 0), int(payload.b or 0)
-        val = abs(a * b) // math.gcd(a, b) if a and b else 0
-        return {"lcm": val}
-    if op == "fibonacci":
-        n = payload.n or 0
-        if n < 0 or n > 500:
-            raise HTTPException(status_code=400, detail="n must be 0..500")
-        return {"fibonacci": int(sp.fibonacci(n))}
-    if op == "is_perfect":
-        n = payload.n or 0
-        if n < 1:
-            return {"n": n, "is_perfect": False}
-        s = sum(i for i in range(1, n) if n % i == 0)
-        return {"n": n, "is_perfect": s == n}
-    raise HTTPException(status_code=400, detail="Unknown operation")
+    handler = _NT_HANDLERS.get(payload.operation)
+    if handler is None:
+        raise HTTPException(status_code=400, detail="Unknown operation")
+    kind, fn = handler
+    if kind == "n":
+        return fn(int(payload.n or 0))
+    return fn(int(payload.a or 0), int(payload.b or 0))
 
 
 # --------- Currency (live rates via Frankfurter — ECB, no API key) ---------
