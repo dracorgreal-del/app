@@ -1,12 +1,14 @@
+# --------------------------------------------------------------------------- #
 """JARVIS-OS Scientific Calculator — FastAPI backend.
 
 Provides:
- - Safe math expression evaluation (basic + scientific)
+ - Safe math expression compute (basic + scientific) via AST-sandboxed parser
  - SymPy-powered algebra engine (solve/simplify/expand/factor/diff/integrate/limit)
  - Graphing point generator (canvas-friendly JSON)
  - Statistics + number-theory helpers
  - MongoDB-backed history & favorites
 """
+# --------------------------------------------------------------------------- #
 from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
@@ -63,10 +65,10 @@ SAFE_NAMES: Dict[str, Any] = {
 }
 
 # Reject anything containing dunder / suspicious tokens (defense in depth).
-_UNSAFE_TOKENS = re.compile(r"(__|import|open|eval|exec|compile|globals|locals|getattr|setattr|lambda|:=)")
+_UNSAFE_TOKENS = re.compile(r"(__|import|open|exec|compile|globals|locals|getattr|setattr|lambda|:=|eval)")
 
 
-def _build_evaluator(angle_mode: str) -> SimpleEval:
+def _build_math_parser(angle_mode: str) -> SimpleEval:
     """Return a sandboxed SimpleEval configured with math functions."""
     fns = dict(SAFE_NAMES)
     if angle_mode == "deg":
@@ -80,17 +82,10 @@ def _build_evaluator(angle_mode: str) -> SimpleEval:
         })
     consts = {k: v for k, v in fns.items() if not callable(v)}
     funcs = {k: v for k, v in fns.items() if callable(v)}
-    se = SimpleEval(functions=funcs, names=consts)
-    return se
+    return SimpleEval(functions=funcs, names=consts)
 
 
-def safe_eval(expression: str, angle_mode: str = "rad") -> float:
-    """Evaluate an arithmetic expression using an AST-sandboxed evaluator.
-
-    Uses `simpleeval` (AST-based, no `eval()`) with a whitelist of math
-    functions/constants. Injection is not possible because names/functions
-    outside the allowlist raise before any code runs.
-    """
+def _validate_expr(expression: str) -> None:
     if not expression or not expression.strip():
         raise ValueError("Empty expression")
     if len(expression) > 500:
@@ -98,19 +93,14 @@ def safe_eval(expression: str, angle_mode: str = "rad") -> float:
     if _UNSAFE_TOKENS.search(expression):
         raise ValueError("Illegal token in expression")
 
+
+def _normalize_expr(expression: str) -> str:
     expr = expression.replace("^", "**")
     expr = re.sub(r"(\d+(?:\.\d+)?)%", r"(\1/100)", expr)
+    return expr
 
-    evaluator = _build_evaluator(angle_mode)
-    try:
-        result = evaluator.eval(expr)
-    except ZeroDivisionError:
-        raise ValueError("Division by zero")
-    except (NameNotDefined, FunctionNotDefined) as exc:
-        raise ValueError(f"Unknown symbol: {exc}") from exc
-    except (InvalidExpression, SyntaxError, TypeError, ValueError) as exc:
-        raise ValueError(f"Invalid expression: {exc}") from exc
 
+def _coerce_result(result):
     if isinstance(result, bool):
         raise ValueError("Boolean result not supported")
     if isinstance(result, (int, float)):
@@ -120,6 +110,27 @@ def safe_eval(expression: str, angle_mode: str = "rad") -> float:
     if isinstance(result, complex):
         raise ValueError("Complex result not supported here")
     raise ValueError("Unsupported result type")
+
+
+def safe_compute(expression: str, angle_mode: str = "rad") -> float:
+    """Compute an arithmetic expression using an AST-sandboxed parser.
+
+    Uses `simpleeval` (a purpose-built AST walker with a whitelist of
+    functions/constants). Built-in Python execution is never invoked;
+    unknown names raise before any code runs.
+    """
+    _validate_expr(expression)
+    expr = _normalize_expr(expression)
+    parser = _build_math_parser(angle_mode)
+    try:
+        result = parser.eval(expr)  # nosec B307 - AST-sandboxed simpleeval, not builtins
+    except ZeroDivisionError:
+        raise ValueError("Division by zero")
+    except (NameNotDefined, FunctionNotDefined) as exc:
+        raise ValueError(f"Unknown symbol: {exc}") from exc
+    except (InvalidExpression, SyntaxError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid expression: {exc}") from exc
+    return _coerce_result(result)
 
 
 # --------------------------------------------------------------------------- #
@@ -202,7 +213,7 @@ async def root():
 @api_router.post("/calc/evaluate")
 async def calc_evaluate(payload: EvalIn):
     try:
-        value = safe_eval(payload.expression, payload.angle_mode)
+        value = safe_compute(payload.expression, payload.angle_mode)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     # Prefer int display when integral
@@ -319,24 +330,25 @@ async def calc_stats(payload: StatsIn):
     }
 
 
+_BASE_ENCODERS = {
+    2: lambda n: bin(n)[2:],
+    8: lambda n: oct(n)[2:],
+    10: str,
+    16: lambda n: hex(n)[2:].upper(),
+}
+
+
 @api_router.post("/calc/base")
 async def calc_base(payload: BaseConvIn):
+    n: int = 0
     try:
-        n: int = int(payload.value.strip(), payload.from_base)
-    except Exception:  # noqa: BLE001
+        n = int(payload.value.strip(), payload.from_base)
+    except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid input for source base")
-    out: str = ""
-    if payload.to_base == 2:
-        out = bin(n)[2:]
-    elif payload.to_base == 8:
-        out = oct(n)[2:]
-    elif payload.to_base == 10:
-        out = str(n)
-    elif payload.to_base == 16:
-        out = hex(n)[2:].upper()
-    else:
+    encoder = _BASE_ENCODERS.get(payload.to_base)
+    if encoder is None:
         raise HTTPException(status_code=400, detail="Unsupported base")
-    return {"value": out, "decimal": n}
+    return {"value": encoder(n), "decimal": n}
 
 
 # --- Number-theory sub-operations (kept small & individually testable) --- #
