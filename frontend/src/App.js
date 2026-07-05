@@ -306,7 +306,7 @@ export default function App() {
       <BackgroundFX particleDensity={settings.particles} mode={settings.mode} />
 
       {/* Layout */}
-      <div className="relative z-10 h-full w-full flex flex-col md:flex-row gap-3 md:gap-5 p-3 md:p-6">
+      <div className="relative z-10 min-h-screen w-full flex flex-col md:flex-row gap-3 md:gap-5 p-3 md:p-6">
         {/* Main area */}
         <div className="flex-1 flex flex-col gap-3 md:gap-4 min-w-0">
           {/* Header */}

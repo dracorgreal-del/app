@@ -41,16 +41,16 @@
 html,
 body,
 #root {
-  height: 100%;
+  min-height: 100%;
   background: #000000;
   color: hsl(var(--foreground));
   font-family: "Chakra Petch", sans-serif;
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
 }
 
 body {
   margin: 0;
+  overflow-x: hidden;
 }
 
 .font-display {

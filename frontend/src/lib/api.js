@@ -32,4 +32,7 @@ export const deleteHistory = (id) => api.delete(`/history/${id}`).then((r) => r.
 export const clearHistory = (session_id) =>
   api.delete(`/history/session/${session_id}`).then((r) => r.data);
 
+export const fetchRates = (base = "USD") =>
+  api.get(`/currency/rates?base=${base}`).then((r) => r.data);
+
 export default api;

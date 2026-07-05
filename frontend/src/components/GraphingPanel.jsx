@@ -144,11 +144,27 @@ export default function GraphingPanel() {
     fetchGraph(v);
   };
 
+  const exportPng = () => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const url = c.toDataURL("image/png");
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `jarvis-graph-${Date.now()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast.success("Graph exported");
+  };
+
   return (
     <div className="hud-panel p-4 md:p-5 space-y-3" data-testid="graph-panel">
       <div className="flex items-center justify-between">
         <div className="text-xs uppercase tracking-[0.25em] text-cyan-300/80">Graphing Console</div>
         <div className="flex gap-2">
+          <button onClick={exportPng} data-testid="graph-export" className="btn-hud btn-green px-3 py-1 text-xs">
+            EXPORT PNG
+          </button>
           <button onClick={reset} data-testid="graph-reset" className="btn-hud btn-purple px-3 py-1 text-xs">
             RESET
           </button>

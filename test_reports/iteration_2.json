@@ -1,0 +1,34 @@
+{
+  "summary": "Smoke tested scroll bug fix + 4 new features + backend regression. 6/6 backend endpoints pass. Frontend: scroll fix works, currency live rates work, graph PNG export works, KaTeX renders correctly, PWA manifest.json + service-worker.js serve correctly. One minor issue: <link rel=manifest> tag is present in public/index.html source but not in served HTML (likely dev-server started before edit — needs frontend restart).",
+  "tested_scope": ["backend", "frontend", "integration"],
+  "passed": [
+    "GET /api/currency/rates?base=USD → 200, base=USD, rates includes EUR/GBP/INR/JPY (INR=95.21)",
+    "GET /manifest.json → 200, name='J.A.R.V.I.S. OS · Scientific Calculator'",
+    "GET /service-worker.js → 200, contains CACHE_NAME='jarvis-os-v1'",
+    "POST /api/calc/evaluate 'sin(pi/2)+sqrt(16)+factorial(5)' → 125",
+    "POST /api/calc/algebra factor 'x**2-4' → '(x - 2)*(x + 2)'",
+    "POST /api/calc/graph functions=[{expression:'x**2'}] → returns series with points",
+    "POST /api/calc/stats [1,2,3,4,5] → mean=3.0",
+    "POST /api/calc/base 255→hex 'FF'",
+    "POST /api/calc/number-theory fibonacci n=10 → 55",
+    "POST /api/history with session_id+kind → 200 with 'id' field (no 500)",
+    "Scroll fix: at 1280x600 body.overflow='hidden auto' (scrollable), docHeight=890 > winHeight=600, calc-btn-equals reachable via scroll_into_view",
+    "Currency Tool UI: cur-status='Cached rates', cur-amt=100 USD → cur-out='9521.0000 INR'",
+    "Graph PNG export: canvas.toDataURL returns 'data:image/png;base64,iVBORw0K...', clicking graph-export triggers download 'jarvis-graph-*.png'",
+    "KaTeX rendering: algebra-latex element contains rendered <span class='katex-display'><span class='katex'>... with hasKatex=true; no plaintext 'LaTeX:' string in body"
+  ],
+  "failed": [
+    {
+      "area": "PWA / index.html",
+      "issue": "<link rel='manifest' href='/manifest.json'> is present in /app/frontend/public/index.html (line 8) but does NOT appear in the HTML served by the dev server. Likely CRA/webpack-dev-server was started before public/index.html was edited and does not hot-reload the HTML template.",
+      "evidence": "curl of / shows no manifest link tag; page.evaluate('link[rel=manifest]') returned null. Source grep confirms line 8 exists.",
+      "priority": "LOW"
+    }
+  ],
+  "action_items": [
+    "Restart the frontend service (sudo supervisorctl restart frontend) so webpack-dev-server picks up the updated public/index.html and serves the <link rel='manifest'> tag."
+  ],
+  "success_rate": {"backend": "100%", "frontend": "95%"},
+  "retest_needed": false,
+  "full_testing_deferred": true
+}

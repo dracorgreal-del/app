@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime, timezone
 
 import sympy as sp
+import httpx
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -347,6 +348,33 @@ async def calc_number_theory(payload: NumberTheoryIn):
         s = sum(i for i in range(1, n) if n % i == 0)
         return {"n": n, "is_perfect": s == n}
     raise HTTPException(status_code=400, detail="Unknown operation")
+
+
+# --------- Currency (live rates via Frankfurter — ECB, no API key) ---------
+_RATES_CACHE = {"ts": 0, "base": "USD", "rates": {}}
+
+
+@api_router.get("/currency/rates")
+async def currency_rates(base: str = "USD"):
+    """Return latest FX rates. Cached for 6 hours."""
+    import time
+    now = time.time()
+    if _RATES_CACHE["base"] == base and now - _RATES_CACHE["ts"] < 21600 and _RATES_CACHE["rates"]:
+        return {"base": base, "rates": _RATES_CACHE["rates"], "cached": True}
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=True) as c:
+            r = await c.get(f"https://api.frankfurter.dev/v1/latest?base={base}")
+            if r.status_code != 200:
+                raise HTTPException(status_code=502, detail="Rate provider unreachable")
+            data = r.json()
+        rates = data.get("rates", {})
+        rates[base] = 1.0
+        _RATES_CACHE.update({"ts": now, "base": base, "rates": rates})
+        return {"base": base, "rates": rates, "date": data.get("date"), "cached": False}
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Rate fetch failed: {e}")
 
 
 # --------- History ---------

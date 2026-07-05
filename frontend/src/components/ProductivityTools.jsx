@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { stats, baseConvert, numberTheory } from "../lib/api";
+import { stats, baseConvert, numberTheory, fetchRates } from "../lib/api";
 import { toast } from "sonner";
 
 // Multi-tool drawer: unit, currency (offline fixed rates), BMI, EMI, loan, interest,
@@ -433,23 +433,39 @@ function NumberTool() {
   );
 }
 
-// Fixed offline currency rates (illustrative)
-const RATES = { USD: 1, EUR: 0.92, GBP: 0.78, INR: 83.2, JPY: 149, AUD: 1.51, CAD: 1.36, CHF: 0.88, CNY: 7.24 };
+// Live currency rates via backend proxy (Frankfurter / ECB — no key)
 function CurrencyTool() {
   const [amt, setAmt] = useState("100");
   const [from, setFrom] = useState("USD");
   const [to, setTo] = useState("INR");
-  const out = ((Number(amt) / RATES[from]) * RATES[to]).toFixed(2);
+  const [rates, setRates] = useState(null);
+  const [status, setStatus] = useState("Loading rates...");
+
+  useEffect(() => {
+    fetchRates(from)
+      .then((data) => {
+        setRates(data.rates);
+        setStatus(data.cached ? "Cached rates" : `Live · ${data.date || "today"}`);
+      })
+      .catch(() => setStatus("Offline fallback"));
+  }, [from]);
+
+  const currencies = rates ? Object.keys(rates).sort() : ["USD", "EUR", "GBP", "INR", "JPY"];
+  const out =
+    rates && rates[to] != null && rates[from] != null
+      ? ((Number(amt) / rates[from]) * rates[to]).toFixed(4)
+      : "—";
+
   return (
     <div className="space-y-3">
-      <div className="text-[10px] text-cyan-300/60 italic">Offline reference rates — for indicative use only.</div>
+      <div className="text-[10px] text-cyan-300/60 italic" data-testid="cur-status">{status}</div>
       <div className="grid grid-cols-3 gap-2">
         <Input data-testid="cur-amt" value={amt} onChange={(e) => setAmt(e.target.value)} />
         <select data-testid="cur-from" value={from} onChange={(e) => setFrom(e.target.value)} className="bg-black/40 border border-cyan-500/30 rounded px-2 text-cyan-100 font-mono-num">
-          {Object.keys(RATES).map((c) => <option key={c} value={c}>{c}</option>)}
+          {currencies.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <select data-testid="cur-to" value={to} onChange={(e) => setTo(e.target.value)} className="bg-black/40 border border-cyan-500/30 rounded px-2 text-cyan-100 font-mono-num">
-          {Object.keys(RATES).map((c) => <option key={c} value={c}>{c}</option>)}
+          {currencies.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
       </div>
       <Result label={`${amt} ${from} =`} value={`${out} ${to}`} testid="cur-out" />

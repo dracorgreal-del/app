@@ -1,7 +1,6 @@
 /* App level minor helper styles kept minimal — main styles live in index.css */
 .App {
-  height: 100vh;
-  width: 100vw;
+  min-height: 100vh;
+  width: 100%;
   position: relative;
-  overflow: hidden;
 }

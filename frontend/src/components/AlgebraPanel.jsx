@@ -1,6 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { algebra } from "../lib/api";
 import { toast } from "sonner";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 
 const OPS = [
   { key: "solve", label: "SOLVE" },
@@ -102,11 +104,33 @@ export default function AlgebraPanel() {
           <pre className="font-mono-num text-cyan-100 text-lg whitespace-pre-wrap break-words">
             {Array.isArray(out.result) ? out.result.join(",  ") : out.result}
           </pre>
-          {out.latex && (
-            <div className="text-xs text-cyan-400/70 font-mono-num">LaTeX: {out.latex}</div>
-          )}
+          {out.latex && <KatexBlock latex={out.latex} />}
         </div>
       )}
     </div>
+  );
+}
+
+function KatexBlock({ latex }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!ref.current) return;
+    try {
+      katex.render(latex, ref.current, {
+        displayMode: true,
+        throwOnError: false,
+        output: "html",
+      });
+    } catch {
+      /* ignore */
+    }
+  }, [latex]);
+  return (
+    <div
+      data-testid="algebra-latex"
+      ref={ref}
+      className="text-cyan-200 text-2xl overflow-x-auto py-2"
+      style={{ filter: "drop-shadow(0 0 6px rgba(0,229,255,0.35))" }}
+    />
   );
 }
